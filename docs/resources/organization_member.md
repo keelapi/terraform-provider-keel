@@ -1,16 +1,34 @@
 ---
 page_title: "keel_organization_member Resource - terraform-provider-keel"
 description: |-
-  Manages a Keel organization member role.
+  Manages a person's membership and role in a Keel organization.
 ---
 
 # keel_organization_member (Resource)
 
-Manages a Keel organization member role. Requires the provider's user_token (or KEEL_USER_TOKEN): Keel's organization member routes do not accept API keys.
+Manages a person's membership and role in a Keel organization. Requires the provider's user_token (or KEEL_USER_TOKEN): Keel's organization member routes do not accept API keys.
 
-Use this resource to add a user to a Keel organization and manage the user's organization role. `org_id` and `user_id` identify the membership and require replacement if changed. The `role` attribute is updated in place when the Keel API accepts the role change.
+Use this resource to invite a person to a Keel organization and manage their organization role. `org_id` and `user_id` identify the membership and require replacement if changed. The `role` attribute is updated in place when the Keel API accepts the role change.
 
-The provider's `user_token` must be a Keel user access token for an owner or admin of the organization. User tokens are short-lived, so supply a fresh one for each run, for example through `KEEL_USER_TOKEN`. An organization admin can grant only `member` and `viewer`. When the organization enforces dual control, adding or promoting a privileged member is held for approval: the apply fails with the pending change and nothing is stored.
+## Invitations
+
+A person joins an organization only by accepting an invitation in Keel. Creating this resource sends one, and `status` says how far it got:
+
+| `status` | Meaning | Set attributes |
+|---|---|---|
+| `invited` | The invitation is open. The person is not a member and has no access. | `invitation_id`, `invitation_expires_at` |
+| `active` | The person is a member. | `id`, `created_at` |
+
+- While the invitation is open, further applies change nothing and send nothing. When the person accepts, the next refresh records the membership without a planned change. Whatever needs the person to be a member has to wait for a later apply.
+- When the invitation was declined, was withdrawn outside Terraform or has expired (after 14 days), the plan shows a warning and creates the resource again, which sends a new invitation. Keel does not say which of the three happened. If the person does not want to join, remove the resource, particularly when a pipeline applies without review.
+- An invitation's role cannot be changed. Changing `role` while it is open withdraws the invitation and sends a new one.
+- Destroying the resource withdraws an open invitation, or removes the member once the person has accepted.
+- An open invitation that Terraform did not send is not taken over; import it instead.
+- Keel lists at most 100 open invitations per organization. Above that, the provider keeps an invitation it cannot see as `invited`, with a warning, until it expires.
+
+Keel API versions that add members directly also work: the resource is then `active` at once. Provider versions up to 1.2.0 store an invitation as if it were a member and cannot withdraw it, so upgrade the provider before the API you use starts sending invitations.
+
+The provider's `user_token` must be a Keel user access token for an owner or admin of the organization. User tokens are short-lived, so supply a fresh one for each run, for example through `KEEL_USER_TOKEN`. An organization admin can grant only `member` and `viewer`. When the organization enforces dual control, adding or promoting a privileged member is held for approval: the apply fails with the pending change and nothing is stored. After approval Keel opens the invitation; import it. Changing the role of an open invitation to a privileged one withdraws that invitation first, also when the new role is then held.
 
 ## Example Usage
 
@@ -25,7 +43,7 @@ variable "org_id" {
 
 variable "user_id" {
   type        = string
-  description = "Keel user ID to add to the organization."
+  description = "Keel user ID of the person to invite."
 }
 
 resource "keel_organization_member" "member" {
@@ -34,6 +52,12 @@ resource "keel_organization_member" "member" {
   role    = "member"
 }
 
+# "invited" until the person accepts the invitation, then "active".
+output "organization_member_status" {
+  value = keel_organization_member.member.status
+}
+
+# Null until then.
 output "organization_member_id" {
   value = keel_organization_member.member.id
 }
@@ -41,7 +65,7 @@ output "organization_member_id" {
 
 ## Import
 
-Import with `org_id/user_id`.
+Import with `org_id/user_id`. This works for a member and for an open invitation.
 
 ```shell
 terraform import keel_organization_member.member org_id/user_id
@@ -54,9 +78,12 @@ terraform import keel_organization_member.member org_id/user_id
 
 - `org_id` (String) Keel organization ID.
 - `role` (String) Organization role to assign to the user: "owner", "admin", "member", or "viewer" (lowercase, as Keel stores it). An organization admin can grant only "member" and "viewer".
-- `user_id` (String) Keel user ID to grant membership to.
+- `user_id` (String) Keel user ID of the person to invite or add.
 
 ### Read-Only
 
-- `created_at` (String) Membership creation timestamp.
-- `id` (String) Organization membership ID.
+- `created_at` (String) Membership creation timestamp. Null while the invitation is open.
+- `id` (String) Organization membership ID. Null while the invitation is open.
+- `invitation_expires_at` (String) When the open invitation expires. Null for a member.
+- `invitation_id` (String) ID of the open invitation. Null for a member.
+- `status` (String) "invited" while the person has an open invitation and is not a member, "active" once they are a member.

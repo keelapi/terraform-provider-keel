@@ -51,6 +51,10 @@ const (
 //   - /v1/api-keys routes accept only the admin API key;
 //   - /v1/organizations/{org_id}/members routes accept only a user token, so
 //     an API key gets the same 401; roles are stored lowercase;
+//   - /v1/permits accepts only the admin API key and lists no permits;
+//   - with invites set, adding a member opens an invitation, and the person is
+//     a member only after accept; without it the member is added directly, and
+//     the invitation routes do not exist;
 //   - timestamps come back normalized to UTC "Z" form.
 type fakeKeel struct {
 	t   *testing.T
@@ -61,6 +65,13 @@ type fakeKeel struct {
 	apiKeys          []map[string]any
 	pendingApprovals int
 	members          []map[string]any
+
+	invites         bool
+	invitations     []map[string]any // open ones only, as the API lists them
+	invitationsSent int
+	// heldRole is a role whose grants wait for approval (dual control).
+	heldRole string
+	requests []string // "METHOD path" of organization requests
 }
 
 func newFakeKeel(t *testing.T) *fakeKeel {
@@ -75,6 +86,72 @@ func newFakeKeel(t *testing.T) *fakeKeel {
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+func newInvitingFakeKeel(t *testing.T) *fakeKeel {
+	f := newFakeKeel(t)
+	f.invites = true
+	return f
+}
+
+// invite opens an invitation. The caller holds f.mu.
+func (f *fakeKeel) invite(userID, role string) map[string]any {
+	f.nextID++
+	f.invitationsSent++
+	now := time.Now().UTC()
+	invitation := map[string]any{
+		"id":         fmt.Sprintf("00000000-0000-4000-b000-%012d", f.nextID),
+		"status":     "invited",
+		"org_id":     fakeOrgID,
+		"user_id":    userID,
+		"role":       role,
+		"created_at": now.Format(fakeTimestampFmt),
+		"expires_at": now.Add(14 * 24 * time.Hour).Format(fakeTimestampFmt),
+	}
+	f.invitations = append(f.invitations, invitation)
+	return invitation
+}
+
+func (f *fakeKeel) addMember(userID, role string) map[string]any {
+	f.nextID++
+	member := map[string]any{
+		"id":                  fmt.Sprintf("00000000-0000-4000-a000-%012d", f.nextID),
+		"org_id":              fakeOrgID,
+		"user_id":             userID,
+		"role":                role,
+		"can_create_projects": false,
+		"created_at":          time.Now().UTC().Format(fakeTimestampFmt),
+	}
+	f.members = append(f.members, member)
+	return member
+}
+
+// closeInvitation ends the user's open invitation, as a decline, a withdrawal
+// and an expiry all do: the API stops listing it and does not say why.
+func (f *fakeKeel) closeInvitation(userID string) map[string]any {
+	for i, invitation := range f.invitations {
+		if invitation["user_id"] == userID {
+			f.invitations = append(f.invitations[:i:i], f.invitations[i+1:]...)
+			return invitation
+		}
+	}
+	return nil
+}
+
+// acceptInvitation makes the invited user a member.
+func (f *fakeKeel) acceptInvitation(userID string) {
+	if invitation := f.closeInvitation(userID); invitation != nil {
+		f.addMember(userID, invitation["role"].(string))
+	}
+}
+
+// do runs change on the fake between two Terraform steps.
+func (f *fakeKeel) do(change func()) func() {
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		change()
+	}
 }
 
 func (f *fakeKeel) URL() string { return f.srv.URL }
@@ -145,6 +222,7 @@ func (f *fakeKeel) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid user token.")
 			return
 		}
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 		f.serveMembers(w, r)
 	case r.URL.Path == "/v1/api-keys" || strings.HasPrefix(r.URL.Path, "/v1/api-keys/"):
 		if bearer != fakeAdminKey {
@@ -152,6 +230,12 @@ func (f *fakeKeel) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.serveAPIKeys(w, r)
+	case r.URL.Path == "/v1/permits" && r.Method == http.MethodGet:
+		if bearer != fakeAdminKey {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid API key.")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "next_cursor": nil})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
 	}
@@ -255,6 +339,10 @@ func (f *fakeKeel) serveAPIKeys(w http.ResponseWriter, r *http.Request) {
 func (f *fakeKeel) serveMembers(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/v1/organizations/")
 	parts := strings.Split(rest, "/")
+	if len(parts) >= 2 && parts[1] == "invitations" {
+		f.serveInvitations(w, r, parts)
+		return
+	}
 	if len(parts) < 2 || parts[0] != fakeOrgID || parts[1] != "members" {
 		writeError(w, http.StatusNotFound, "not_found", "Organization not found.")
 		return
@@ -287,15 +375,27 @@ func (f *fakeKeel) serveMembers(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{"code": "conflict", "message": "Organization member already exists.", "field": "user_id"}})
 			return
 		}
-		f.nextID++
-		member := map[string]any{
-			"id":         fmt.Sprintf("00000000-0000-4000-a000-%012d", f.nextID),
-			"org_id":     fakeOrgID,
-			"user_id":    req.UserID,
-			"role":       strings.ToLower(strings.TrimSpace(req.Role)),
-			"created_at": time.Now().UTC().Format(fakeTimestampFmt),
+		role := strings.ToLower(strings.TrimSpace(req.Role))
+		if f.heldRole == role {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"id": "00000000-0000-4000-9000-000000000001", "status": "requested",
+				"target_type": "org_member_admin_add", "target_ref": "org:" + fakeOrgID + ":" + req.UserID,
+				"target_id": nil, "target_project_id": nil, "target_org_id": fakeOrgID,
+				"requested_at": "2026-12-25T10:00:00Z", "expires_at": "2026-12-26T10:00:00Z",
+			})
+			return
 		}
-		f.members = append(f.members, member)
+		if f.invites {
+			for _, invitation := range f.invitations {
+				if invitation["user_id"] == req.UserID {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{"code": "organization_invitation_exists", "message": "This person already has an open invitation. Withdraw it to send another.", "field": "user_id"}})
+					return
+				}
+			}
+			writeJSON(w, http.StatusAccepted, f.invite(req.UserID, role))
+			return
+		}
+		member := f.addMember(req.UserID, role)
 		writeJSON(w, http.StatusCreated, member)
 	case len(parts) == 3 && r.Method == http.MethodPatch:
 		i := find(parts[2])
@@ -322,12 +422,44 @@ func (f *fakeKeel) serveMembers(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fakeKeel) serveInvitations(w http.ResponseWriter, r *http.Request, parts []string) {
+	switch {
+	case !f.invites:
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
+	case len(parts) == 2 && r.Method == http.MethodGet:
+		items := f.invitations
+		if items == nil {
+			items = []map[string]any{}
+		}
+		// Newest first, at most 100, without saying that there are more.
+		listed := []map[string]any{}
+		for i := len(items) - 1; i >= 0 && len(listed) < 100; i-- {
+			listed = append(listed, items[i])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": listed})
+	case len(parts) == 3 && r.Method == http.MethodDelete:
+		for _, invitation := range f.invitations {
+			if invitation["id"] == parts[2] {
+				f.closeInvitation(invitation["user_id"].(string))
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"code": "not_found", "message": "Invitation not found.", "field": "invitation_id"}})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method Not Allowed"})
+	}
+}
+
 // checkMembersRemoved is a CheckDestroy for organization members.
 func (f *fakeKeel) checkMembersRemoved(_ *terraform.State) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.members) > 0 {
 		return fmt.Errorf("organization members still present after destroy: %v", f.members)
+	}
+	if len(f.invitations) > 0 {
+		return fmt.Errorf("organization invitations still open after destroy: %v", f.invitations)
 	}
 	return nil
 }
