@@ -105,7 +105,7 @@ terraform import keel_api_key.backend <key_id>
 
 ### `keel_organization_member`
 
-Manage a user's role in a Keel organization. Requires `user_token` (or `KEEL_USER_TOKEN`) for an owner or admin of the organization.
+Invite a person to a Keel organization and manage their role. Requires `user_token` (or `KEEL_USER_TOKEN`) for an owner or admin of the organization.
 
 ```hcl
 resource "keel_organization_member" "reviewer" {
@@ -117,7 +117,9 @@ resource "keel_organization_member" "reviewer" {
 
 Roles are lowercase. An organization admin can grant only `member` and `viewer`. When the organization enforces dual control, adding or promoting a privileged member is held for approval: the apply fails with the pending change and nothing is stored.
 
-Import with `org_id/user_id`.
+The person joins when they accept the invitation in Keel. Until then `status` is `invited`, `id` is null, and further applies send nothing; destroying the resource withdraws the invitation. See [the resource documentation](docs/resources/organization_member.md#invitations).
+
+Import with `org_id/user_id`, for a member or an open invitation.
 
 ## Data Sources
 
@@ -139,11 +141,14 @@ Each permit exposes `decision`, `reason`, `reason_code`, `outcome_kind` (`decisi
 See [examples/opa-policy-gate](examples/opa-policy-gate) for a Terraform plan JSON gate that runs:
 
 ```sh
-terraform plan -out=plan.tfplan
-terraform show -json plan.tfplan > plan.json
-opa eval -d policy.rego -i plan.json 'data.policy.deny'
-terraform apply plan.tfplan
+terraform plan -out=plan.tfplan &&
+  terraform show -json plan.tfplan > plan.json &&
+  opa eval --format pretty -d policy.rego -i plan.json 'data.policy.deny' && # show the reasons
+  opa eval --fail -d policy.rego -i plan.json 'ok := data.policy.allow; ok == true' &&
+  terraform apply plan.tfplan
 ```
+
+The second `opa eval` is the gate: it exits non-zero unless the policy allows the plan, also when OPA fails or the file is not a plan, and the `&&` chain then stops before `terraform apply`. If you write your own query, check its exit code with a plan that must be denied: `opa eval --fail` exits 0 for a comparison that is `false`.
 
 The example manages an API key and an organization member, so it needs both `KEEL_API_KEY` and `KEEL_USER_TOKEN`.
 

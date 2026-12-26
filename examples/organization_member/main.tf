@@ -8,7 +8,7 @@ variable "org_id" {
 
 variable "user_id" {
   type        = string
-  description = "Keel user ID to add to the organization."
+  description = "Keel user ID of the person to invite."
 }
 
 resource "keel_organization_member" "member" {
@@ -17,6 +17,12 @@ resource "keel_organization_member" "member" {
   role    = "member"
 }
 
+# "invited" until the person accepts the invitation, then "active".
+output "organization_member_status" {
+  value = keel_organization_member.member.status
+}
+
+# Null until then.
 output "organization_member_id" {
   value = keel_organization_member.member.id
 }

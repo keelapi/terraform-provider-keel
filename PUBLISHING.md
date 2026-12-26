@@ -23,8 +23,13 @@ To publish a new version, follow [Cutting a release](#cutting-a-release).
 The release automation is configured for Terraform Registry releases after the
 one-time GPG and Registry setup is complete.
 
-- `.github/workflows/release.yml` runs on pushed `v*` tags.
-- The workflow imports `secrets.GPG_PRIVATE_KEY` with
+- `.github/workflows/release.yml` runs on pushed `v*` tags. Its first job has
+  no signing key and stops the release unless the tagged commit is on `main`
+  (`scripts/check-tag-on-main.sh`).
+- The release job runs in the GitHub environment named `release`, which holds
+  the signing key secrets. See
+  [Release environment and tag rule](#2-release-environment-secrets-and-tag-rule).
+- The release job imports `secrets.GPG_PRIVATE_KEY` with
   `secrets.PASSPHRASE`, then passes the imported key fingerprint to GoReleaser
   as the `GPG_FINGERPRINT` environment variable.
 - `.goreleaser.yml` builds zip archives for the supported Terraform provider
@@ -34,7 +39,7 @@ one-time GPG and Registry setup is complete.
 - The checksum signature uses `gpg2 --batch --local-user
   {{ .Env.GPG_FINGERPRINT }} --output ${signature} --detach-sign ${artifact}`.
 
-The workflow consumes these GitHub Actions secrets:
+The workflow consumes these secrets of the `release` environment:
 
 | Name | Required | Purpose |
 | ---- | -------- | ------- |
@@ -99,24 +104,33 @@ armor, but those controls do not replace key custody. Remove the temporary
 export after the GitHub secret is confirmed unless Keel's approved key-custody
 policy requires retaining an encrypted offline copy.
 
-## 2. Add GitHub Actions secrets
+## 2. Release environment, secrets and tag rule
 
-Add the secrets under the GitHub repository's **Settings > Secrets and
-variables > Actions** page.
+A repository admin sets these up in `keelapi/terraform-provider-keel` before
+merging a change to the release workflow or pushing a tag. GitHub creates a
+missing environment without any protection rules, so create it first.
 
-Current remote audit:
-
-```text
-keelapi/terraform-provider-keel
-```
-
-Add:
-
-- `GPG_PRIVATE_KEY`: the complete contents of
-  `$PRIVATE_KEY_FILE`, including the
-  `-----BEGIN PGP PRIVATE KEY BLOCK-----` and
-  `-----END PGP PRIVATE KEY BLOCK-----` lines.
-- `PASSPHRASE`: the key passphrase, if the key has one.
+1. **Settings > Environments > New environment**, named exactly `release`:
+   - **Required reviewers**: add at least one release maintainer. Enable
+     **Prevent self-review** only if a second maintainer can approve.
+   - **Deployment branches and tags**: choose **Selected branches and tags** and
+     add one **tag** rule, `v*`. Do not add a branch rule.
+   - Turn off **Allow administrators to bypass configured protection rules**.
+2. In that environment, under **Environment secrets**, add:
+   - `GPG_PRIVATE_KEY`: the complete contents of `$PRIVATE_KEY_FILE`, including
+     the `-----BEGIN PGP PRIVATE KEY BLOCK-----` and
+     `-----END PGP PRIVATE KEY BLOCK-----` lines.
+   - `PASSPHRASE`: the key passphrase, if the key has one.
+3. Under **Settings > Secrets and variables > Actions**, make sure neither name
+   exists as a repository or organization secret. Every workflow can read those;
+   only a job in the `release` environment can read the environment's copy.
+4. **Settings > Rules > Rulesets > New tag ruleset**: enforcement **Active**,
+   target tags `v*`, with **Restrict creations**, **Restrict updates**,
+   **Restrict deletions** and **Block force pushes**. Put only the release
+   maintainers in the bypass list.
+5. **Settings > Rules > Rulesets > New branch ruleset** for `main`: require a
+   pull request and block force pushes, so that a commit on `main` has been
+   reviewed.
 
 Do not add key files to the repository. GitHub's automatically provided
 `GITHUB_TOKEN` is already used by the workflow and does not need to be added as
@@ -173,11 +187,13 @@ Then cut the SemVer tag:
 ```sh
 git fetch --tags origin
 git tag --list 'v1*'
-git tag vMAJOR.MINOR.PATCH
+git tag vMAJOR.MINOR.PATCH origin/main
 git push origin vMAJOR.MINOR.PATCH
 ```
 
-The release workflow will create the GitHub Release with:
+The tagged commit must already be on `main`. Check the tag and commit, then
+approve the waiting `release` deployment on the workflow run. The workflow then
+creates the GitHub Release with:
 
 - zipped provider binaries,
 - `terraform-provider-keel_<VERSION>_manifest.json`,

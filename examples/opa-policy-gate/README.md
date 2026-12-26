@@ -20,13 +20,18 @@ evaluating it, and the token must still be valid at apply time.
 The pipeline is:
 
 ```sh
-terraform plan -out=plan.tfplan
-terraform show -json plan.tfplan > plan.json
-opa eval -d policy.rego -i plan.json 'data.policy.deny'
-terraform apply plan.tfplan
+terraform plan -out=plan.tfplan &&
+  terraform show -json plan.tfplan > plan.json &&
+  opa eval --format pretty -d policy.rego -i plan.json 'data.policy.deny' && # show the reasons
+  opa eval --fail -d policy.rego -i plan.json 'ok := data.policy.allow; ok == true' &&
+  terraform apply plan.tfplan
 ```
 
-`policy.rego` denies new `keel_organization_member` resources that grant the `owner` role unless the plan includes an approval annotation in `owner_grant_approvals`, keyed by `org_id/user_id`.
+The second `opa eval` is the gate: it exits non-zero unless the policy allows the plan, also when OPA fails or the file is not a plan, and the `&&` chain then stops before `terraform apply`. If you write your own query, check its exit code with a plan that must be denied: `opa eval --fail` exits 0 for a comparison that is `false`.
+
+`policy.rego` denies every change that makes a user an `owner` (a new `keel_organization_member`, a role update, or a replacement) unless the plan includes an approval annotation in `owner_grant_approvals`, keyed by `org_id/user_id`. An invitation counts as a grant, because whoever accepts it is an owner without another plan; sending an open owner invitation again needs the approval too. It also denies a grant whose role, organization or user is not known until apply. Whoever can set that variable can approve a grant, so take it from a source that needs its own review.
+
+Test the policy with `opa test .`.
 
 Example approval input:
 

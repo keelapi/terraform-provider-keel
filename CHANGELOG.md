@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`keel_organization_member` supports invitations.** The Keel API is changing
+  so that a person joins an organization only by accepting an invitation. The
+  resource stores an open invitation as `status = "invited"` with
+  `invitation_id` and `invitation_expires_at`, and `id` and `created_at` stay
+  null until the person is a member (`status = "active"`). Repeated applies do
+  not send another invitation, a role change replaces the open invitation, and
+  destroy withdraws it. An invitation that was declined, withdrawn or has
+  expired is planned as a new one, with a warning. Existing state files and Keel
+  APIs that add members directly keep working. **Upgrade before the Keel API
+  starts sending invitations:** 1.2.0 and older store an invitation as a member,
+  plan it again on every run, and leave it open on destroy.
+
+### Security
+
+- The OPA policy gate example (`examples/opa-policy-gate`) now stops before
+  `terraform apply` when the policy denies the plan. It previously printed the
+  denials and applied the plan anyway. Its policy also covers members promoted
+  to `owner` by a role update or a replacement, and denies a role or IDs that
+  are not known at plan time, and input that is not a plan. If you copied
+  `gate.sh` or `policy.rego`, take both files again. The policy treats an
+  invitation as owner as an owner grant, including one that is sent again.
+
+### Changed
+
+- Built with Go 1.26.12 and current `golang.org/x/*` and gRPC modules. Go 1.26
+  binaries need macOS 12 or later.
+- The release workflow signs only tags on `main`, in the `release` environment.
+
 ## 1.2.0 (2026-11-20)
 
 Adds reason-code constants for codes the Keel API returns as of

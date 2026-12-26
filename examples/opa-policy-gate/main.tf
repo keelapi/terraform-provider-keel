@@ -22,7 +22,7 @@ variable "org_id" {
 
 variable "user_id" {
   type        = string
-  description = "Keel user ID to add to the organization."
+  description = "Keel user ID of the person to invite."
 }
 
 variable "member_role" {
@@ -61,6 +61,6 @@ output "api_key_id" {
   value = keel_api_key.automation.id
 }
 
-output "organization_member_id" {
-  value = keel_organization_member.reviewer.id
+output "organization_member_status" {
+  value = keel_organization_member.reviewer.status
 }
