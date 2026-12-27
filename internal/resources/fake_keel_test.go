@@ -25,6 +25,9 @@ func requireTerraformCLI(t *testing.T) {
 	if path == "" {
 		found, err := exec.LookPath("terraform")
 		if err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatal("terraform is not on PATH")
+			}
 			t.Skip("terraform CLI not found on PATH; set TF_ACC_TERRAFORM_PATH to run this test")
 		}
 		path = found

@@ -25,6 +25,9 @@ func newOPAGate(t *testing.T) *opaGate {
 	}
 	requireTerraformCLI(t)
 	if _, err := exec.LookPath("opa"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("opa is not on PATH")
+		}
 		t.Skip("opa CLI not found on PATH")
 	}
 

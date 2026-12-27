@@ -24,7 +24,7 @@ A person joins an organization only by accepting an invitation in Keel. Creating
 - An invitation's role cannot be changed. Changing `role` while it is open withdraws the invitation and sends a new one.
 - Destroying the resource withdraws an open invitation, or removes the member once the person has accepted.
 - An open invitation that Terraform did not send is not taken over; import it instead.
-- Keel lists at most 100 open invitations per organization. Above that, the provider keeps an invitation it cannot see as `invited`, with a warning, until it expires.
+- Keel lists at most 100 open invitations per organization. Above that, the provider keeps an invitation it cannot see as `invited`, with a warning, until it expires. If the stored invitation is already closed, destroy warns that another open invitation for the person could remain.
 
 Keel API versions that add members directly also work: the resource is then `active` at once. Provider versions up to 1.2.0 store an invitation as if it were a member and cannot withdraw it, so upgrade the provider before the API you use starts sending invitations.
 
