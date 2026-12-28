@@ -1,6 +1,6 @@
 # Version the local build reports and installs as. Release builds get theirs
 # from the tag through goreleaser.
-VERSION ?= 1.3.0
+VERSION ?= 1.3.1
 LDFLAGS := -X main.version=$(VERSION)
 
 default: build
