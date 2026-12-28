@@ -3,9 +3,13 @@ package policy
 import rego.v1
 
 # gate.sh applies the plan only when this is true, so input that is not a
-# Terraform plan does not pass.
+# Terraform plan does not pass. `terraform show -json` writes these two objects
+# for every plan, also one without changes, and for no state file. It leaves
+# resource_changes out when there are none, so that cannot be required.
 allow if {
 	is_string(input.format_version)
+	is_object(input.planned_values)
+	is_object(input.configuration)
 	count(deny) == 0
 }
 

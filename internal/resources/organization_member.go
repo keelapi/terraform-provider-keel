@@ -439,6 +439,14 @@ func (r *organizationMemberResource) Delete(ctx context.Context, req resource.De
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error deleting organization member", userTokenErrorDetail(err))
+		return
+	}
+	if found.member == nil && found.invitation == nil && found.listCut {
+		resp.Diagnostics.AddWarning(
+			"Another open invitation may remain",
+			fmt.Sprintf("User %s is not a member of organization %s. Keel lists only the %d newest open invitations, and none of them is for this user, so an older one could still be open. "+
+				"If someone invited this user again outside Terraform, withdraw that invitation in Keel.", userID, orgID, maxListedInvitations),
+		)
 	}
 }
 

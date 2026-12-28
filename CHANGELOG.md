@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.1 (2026-12-27)
+
+### Fixed
+
+- Destroying a `keel_organization_member` warns when another open invitation
+  for the person could remain. Keel lists only the 100 newest open invitations;
+  before, destroy ended without saying that an older one could be missing from
+  the list.
+- The OPA policy gate example no longer allows input that has a
+  `format_version` but is not a plan, such as a state file. Plans without
+  changes still pass. If you copied `policy.rego`, take it again.
+
+### Changed
+
+- The examples ask for provider `~> 1.3`, the first version that supports
+  invitations. State files need no change.
+
 ## 1.3.0 (2026-12-26)
 
 ### Changed

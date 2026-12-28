@@ -7,7 +7,9 @@ import rego.v1
 
 member(role) := {"org_id": "o1", "user_id": "u1", "role": role}
 
-plan(change) := {"format_version": "1.2", "resource_changes": [{"type": "keel_organization_member", "change": change}]}
+no_changes := {"format_version": "1.2", "planned_values": {"root_module": {}}, "configuration": {"root_module": {}}}
+
+plan(change) := object.union(no_changes, {"resource_changes": [{"type": "keel_organization_member", "change": change}]})
 
 approved_by(plan_input, approver) := object.union(
 	plan_input,
@@ -82,5 +84,12 @@ test_other_changes_allowed if {
 test_allow_needs_a_plan_without_denials if {
 	policy.allow with input as approved_by(promote, "security@example.com")
 	not policy.allow with input as promote
+	policy.allow with input as no_changes
 	not policy.allow with input as {}
+	not policy.allow with input as {"format_version": "1.2"}
+	not policy.allow with input as object.remove(no_changes, ["planned_values"])
+	not policy.allow with input as object.remove(no_changes, ["configuration"])
+
+	# A state file.
+	not policy.allow with input as {"format_version": "1.0", "values": {"root_module": {}}}
 }

@@ -160,10 +160,42 @@ func TestOrganizationMemberDelete(t *testing.T) {
 	}
 }
 
+// A newer invitation can be hidden by the list limit, so destroy must not look
+// as if it had checked.
+func TestOrganizationMemberDeleteWarnsWhenListIsCut(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		state map[string]tftypes.Value
+		first []string
+	}{
+		{"invited", invitedState(), []string{"DELETE invitations/i_1 404 " + keelNotFound}},
+		{"member", memberState(), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := script(t, append(tt.first, "DELETE members/user_1 404 "+keelNotFound,
+				"GET members 200 "+noItems, "GET invitations 200 "+fullList(), "GET members 200 "+noItems)...)
+			s := resourceSchema(t, r)
+			resp := resource.DeleteResponse{State: testState(t, s, tt.state)}
+			r.Delete(context.Background(), resource.DeleteRequest{State: testState(t, s, tt.state)}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(diagText(resp.Diagnostics))
+			}
+			if text := diagText(resp.Diagnostics); !strings.Contains(text, "Another open invitation may remain") {
+				t.Fatalf("diagnostics = %q, want a warning", text)
+			}
+		})
+	}
+}
+
+// fullList is an invitation list at its limit, without user_1.
+func fullList() string {
+	return `{"items":[` + strings.TrimSuffix(strings.Repeat(`{"id":"x","status":"invited","org_id":"org_1","user_id":"other","role":"member"},`, maxListedInvitations), ",") + `]}`
+}
+
 func TestOrganizationMemberRead(t *testing.T) {
 	expired := invitedState()
 	expired["invitation_expires_at"] = tfString("2026-01-15T00:00:00Z")
-	full := `{"items":[` + strings.TrimSuffix(strings.Repeat(`{"id":"x","status":"invited","org_id":"org_1","user_id":"other","role":"member"},`, 100), ",") + `]}`
+	full := fullList()
 
 	tests := []struct {
 		name       string

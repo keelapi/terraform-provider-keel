@@ -6,40 +6,59 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
+// TestAccOrganizationMemberResource_basic needs an API that sends invitations
+// and a user who is neither a member nor invited. Nobody accepts, so the user
+// never becomes a member, and destroy withdraws the invitation.
 func TestAccOrganizationMemberResource_basic(t *testing.T) {
-	resourceName := "keel_organization_member.test"
-
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccOrganizationMemberPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config: testAccOrganizationMemberConfig("member"),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttrSet(resourceName, "id"),
-					resource.TestCheckResourceAttr(resourceName, "org_id", os.Getenv("KEEL_TEST_ORG_ID")),
-					resource.TestCheckResourceAttr(resourceName, "user_id", os.Getenv("KEEL_TEST_USER_ID")),
-					resource.TestCheckResourceAttr(resourceName, "role", "member"),
-					resource.TestCheckResourceAttrSet(resourceName, "created_at"),
-				),
-			},
-			{
-				Config: testAccOrganizationMemberConfig("viewer"),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(resourceName, "role", "viewer"),
-				),
-			},
-			{
-				ResourceName:      resourceName,
-				ImportState:       true,
-				ImportStateVerify: true,
-				ImportStateIdFunc: testAccOrganizationMemberImportID(resourceName),
-			},
-		},
+		Steps:                    organizationMemberInvitationSteps(),
 	})
+}
+
+// The same steps against the fake API, so they cannot go stale unnoticed.
+func TestOrganizationMemberAcceptanceSteps(t *testing.T) {
+	requireTerraformCLI(t)
+	fake := newInvitingFakeKeel(t)
+	t.Setenv("KEEL_BASE_URL", fake.URL())
+	t.Setenv("KEEL_USER_TOKEN", fakeUserToken)
+	t.Setenv("KEEL_TEST_ORG_ID", fakeOrgID)
+	t.Setenv("KEEL_TEST_USER_ID", fakeMemberUserID)
+	resource.UnitTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccOrganizationMemberPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             fake.checkMembersRemoved,
+		Steps:                    organizationMemberInvitationSteps(),
+	})
+}
+
+func organizationMemberInvitationSteps() []resource.TestStep {
+	invited := func(role string) resource.TestCheckFunc {
+		return resource.ComposeAggregateTestCheckFunc(
+			isInvited(role),
+			resource.TestCheckResourceAttr(memberAddress, "org_id", os.Getenv("KEEL_TEST_ORG_ID")),
+			resource.TestCheckResourceAttr(memberAddress, "user_id", os.Getenv("KEEL_TEST_USER_ID")),
+		)
+	}
+	return []resource.TestStep{
+		{Config: testAccOrganizationMemberConfig("member"), Check: invited("member")},
+		// Applying again sends nothing.
+		{Config: testAccOrganizationMemberConfig("member"), ConfigPlanChecks: plansAction(plancheck.ResourceActionNoop)},
+		// Another role withdraws the invitation and sends a new one.
+		{Config: testAccOrganizationMemberConfig("viewer"), Check: invited("viewer")},
+		{
+			ResourceName:                         memberAddress,
+			ImportState:                          true,
+			ImportStateVerify:                    true,
+			ImportStateVerifyIdentifierAttribute: "user_id",
+			ImportStateIdFunc:                    testAccOrganizationMemberImportID(memberAddress),
+		},
+	}
 }
 
 func testAccOrganizationMemberConfig(role string) string {

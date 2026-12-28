@@ -33,8 +33,11 @@ func person(user, role, status string) string {
 	return `{"org_id":"o1","user_id":"` + user + `","role":"` + role + `","status":` + status + `}`
 }
 
+// planBody is what `terraform show -json` writes for every plan.
+const planBody = `"format_version":"1.2","planned_values":{"root_module":{}},"configuration":{"root_module":{}}`
+
 func plan(approvals string, changes ...string) string {
-	return `{"format_version":"1.2","variables":{` + approvals + `},"resource_changes":[` + strings.Join(changes, ",") + `]}`
+	return `{` + planBody + `,"variables":{` + approvals + `},"resource_changes":[` + strings.Join(changes, ",") + `]}`
 }
 
 func approvals(value string) string {
@@ -79,6 +82,8 @@ func TestOPAPolicyGate(t *testing.T) {
 		{"owner with an unknown status replaced", plan(none, change(`["delete","create"]`, person("u1", "owner", `null`), member("u1", "owner"))), false},
 		{"not a plan", `{}`, false},
 		{"not JSON", `oops`, false},
+		{"only a version", `{"format_version":"1.2"}`, false},
+		{"a state file", `{"format_version":"1.0","values":{"root_module":{}}}`, false},
 
 		{"owner created, approved", plan(approved, created), true},
 		{"owner by update, approved", plan(approved, updated), true},
@@ -92,7 +97,7 @@ func TestOPAPolicyGate(t *testing.T) {
 		{"open owner invitation lowered", plan(none, change(`["update"]`, person("u1", "owner", `"invited"`), member("u1", "member"))), true},
 		{"owner removed", plan(none, change(`["delete"]`, member("u1", "owner"), `null`)), true},
 		{"other resource", plan(none, `{"type":"keel_api_key","change":{"actions":["create"],"before":null,"after":{"name":"k"}}}`), true},
-		{"no changes", `{"format_version":"1.2"}`, true},
+		{"no changes", `{` + planBody + `}`, true},
 	}
 
 	for _, tt := range tests {
