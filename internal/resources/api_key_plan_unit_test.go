@@ -15,45 +15,56 @@ func TestAPIKeyConfigMatchesState(t *testing.T) {
 		AgentPrincipalID: types.StringNull(),
 		ExpiresAt:        timestamp.NewValue("2027-01-01T00:00:00Z"),
 	}
-	base := func() (apiKeyResourceModel, apiKeyResourceModel) {
+	base := func() apiKeyResourceModel {
 		config := state
 		config.ExpiresAt = timestamp.NewValue("2027-01-01T00:00:00+00:00")
-		plan := config
-		return config, plan
+		return config
 	}
 
-	config, plan := base()
-	if !apiKeyConfigMatchesState(config, plan, state) {
+	config := base()
+	if !apiKeyConfigMatchesState(config, state) {
 		t.Fatal("a re-spelled expires_at must match")
 	}
 
-	config, plan = base()
+	config = base()
 	config.AgentPrincipalID = types.StringUnknown()
-	if apiKeyConfigMatchesState(config, plan, state) {
+	if apiKeyConfigMatchesState(config, state) {
 		t.Fatal("an unknown configured agent_principal_id must not match")
 	}
 
-	config, plan = base()
+	config = base()
 	config.ExpiresAt = timestamp.RFC3339{StringValue: types.StringUnknown()}
-	if apiKeyConfigMatchesState(config, plan, state) {
+	if apiKeyConfigMatchesState(config, state) {
 		t.Fatal("an unknown configured expires_at must not match")
 	}
 
-	config, plan = base()
+	config = base()
 	config.ExpiresAt = timestamp.NewValue("2027-06-01T00:00:00Z")
-	if apiKeyConfigMatchesState(config, plan, state) {
+	if apiKeyConfigMatchesState(config, state) {
 		t.Fatal("a different expires_at must not match")
 	}
 
-	config, plan = base()
+	config = base()
 	config.Name = types.StringValue("renamed")
-	if apiKeyConfigMatchesState(config, plan, state) {
+	if apiKeyConfigMatchesState(config, state) {
 		t.Fatal("a different name must not match")
 	}
 
-	config, plan = base()
+	config = base()
 	config.ExpiresAt = timestamp.NewNull()
-	if !apiKeyConfigMatchesState(config, plan, state) {
+	if !apiKeyConfigMatchesState(config, state) {
 		t.Fatal("an unset expires_at (optional and computed) must match")
+	}
+
+	config = base()
+	config.Scope = types.StringNull()
+	if !apiKeyConfigMatchesState(config, state) {
+		t.Fatal("an unset scope (optional and computed) must match")
+	}
+
+	config = base()
+	config.Scope = types.StringUnknown()
+	if apiKeyConfigMatchesState(config, state) {
+		t.Fatal("an unknown configured scope must not match")
 	}
 }

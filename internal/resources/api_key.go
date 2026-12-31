@@ -9,11 +9,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -87,15 +87,18 @@ func (r *apiKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
+			// No default. An unset scope means "whatever the key has", so an
+			// existing admin key plans no change; ModifyPlan requires a scope
+			// for a new key.
 			"scope": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Default:     stringdefault.StaticString("admin"),
-				Description: "Key scope: \"admin\", \"client\", or \"approval\". Default: \"admin\". An approval-scope key exists only after dual-control approval, which Terraform cannot wait for: the apply fails with the pending change's ID and nothing is stored.",
+				Description: "Key scope: \"client\", \"approval\", or \"admin\". Set it for every new key. Terraform cannot make a new admin key, only keep, import or revoke one that exists: make admin keys in the Keel dashboard. For a key that already exists, leaving scope out keeps the scope the key has. An approval-scope key exists only after dual-control approval, which Terraform cannot wait for: the apply fails with the pending change's ID and nothing is stored.",
 				Validators: []validator.String{
 					validators.OneOf("admin", "client", "approval"),
 				},
 				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
@@ -341,37 +344,117 @@ func (r *apiKeyResource) Read(ctx context.Context, req resource.ReadRequest, res
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-// ModifyPlan plans no change when the configuration matches the key: every
-// configured attribute equals state, with expires_at compared by instant.
-// Without this, a configured expires_at spelled differently from state (for
-// example after import, which stores Keel's spelling) makes the framework mark
-// the unset computed attributes unknown, planning an update of an unchanged
-// key, or a replacement when agent_principal_id is unset.
+// ModifyPlan does two things.
+//
+// It plans no change when the configuration matches the key: every configured
+// attribute equals state, with expires_at compared by instant. Without this, a
+// configured expires_at spelled differently from state (for example after
+// import, which stores Keel's spelling) makes the framework mark the unset
+// computed attributes unknown, planning an update of an unchanged key, or a
+// replacement when agent_principal_id is unset.
+//
+// It also stops a plan that would make an admin key, because Keel makes those
+// only for a signed-in person. Terraform plans a replacement twice: first with
+// the key's state, then as a create without state. The first pass must refuse
+// it, since only that one can name the key that would be revoked. A tainted key
+// gets only the second pass.
 func (r *apiKeyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
-		return // create or destroy
+	if req.Plan.Raw.IsNull() {
+		return // destroy
 	}
-	var config, plan, state apiKeyResourceModel
+	var config apiKeyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if req.State.Raw.IsNull() {
+		if refusedForNewAPIKey(config.Scope) {
+			resp.Diagnostics.AddAttributeError(path.Root("scope"), adminKeySummary, newAdminKeyDetail(config.Scope))
+		}
+		return
+	}
+
+	var state apiKeyResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if apiKeyConfigMatchesState(config, plan, state) {
+	if apiKeyConfigMatchesState(config, state) {
 		resp.Plan.Raw = req.State.Raw.Copy()
+		return
 	}
+	// Every configurable attribute requires replacement, so any difference
+	// revokes this key and makes a new one.
+	resp.Diagnostics.Append(apiKeyReplacementDiagnostics(config, state)...)
 }
 
-func apiKeyConfigMatchesState(config, plan, state apiKeyResourceModel) bool {
+// refusedForNewAPIKey reports whether Keel refuses to make a key with the
+// configured scope: "admin", or none, which Keel reads as "admin". An unknown
+// scope is checked again during apply.
+func refusedForNewAPIKey(scope types.String) bool {
+	return scope.IsNull() || scope.ValueString() == "admin"
+}
+
+const adminKeySummary = "Terraform cannot make an admin API key"
+
+func newAdminKeyDetail(scope types.String) string {
+	problem := `This key has scope = "admin".`
+	if scope.IsNull() {
+		problem = "This key has no scope, and Keel reads that as a request for an admin key."
+	}
+	return problem + " Only a signed-in person can make an admin key.\n\n" +
+		"For a key your application uses, set scope = \"client\". " +
+		"For an admin key, make it in the Keel dashboard (https://dashboard.keelapi.com).\n\n" +
+		"If you asked Terraform to replace a key that exists, for example with -replace, " +
+		"take that back to keep the key. A key marked as tainted can be kept with `terraform untaint`."
+}
+
+// apiKeyReplacementDiagnostics covers a planned replacement: an error when Keel
+// would refuse the new key, and a warning when an admin key would be lost or
+// the new key may still be refused.
+func apiKeyReplacementDiagnostics(config, state apiKeyResourceModel) diag.Diagnostics {
+	var diags diag.Diagnostics
+	keyID := state.ID.ValueString()
+	stateIsAdmin := state.Scope.ValueString() == "admin"
+
+	switch {
+	case refusedForNewAPIKey(config.Scope):
+		detail := fmt.Sprintf("API keys cannot be changed, so this plan would revoke API key %s and make a new one. "+
+			"The new one would be an admin key, which only a signed-in person can make: you would lose the current key and get none back. "+
+			"The plan was stopped and the key was not changed.\n\n"+
+			"To keep the key, undo the change to this resource. To replace it with a key your application uses, set scope = \"client\". "+
+			"To revoke it, remove this resource and apply, or run `terraform destroy -refresh=false`.", keyID)
+		if stateIsAdmin {
+			detail += " If you need another admin key, make it in the Keel dashboard (https://dashboard.keelapi.com)."
+		}
+		diags.AddAttributeError(path.Root("scope"), "Replacing this API key would revoke it and then fail", detail)
+	case config.Scope.IsUnknown():
+		diags.AddAttributeWarning(path.Root("scope"), "Replacing this API key may revoke it and then fail",
+			fmt.Sprintf("Applying this plan revokes API key %s, and the scope of the new key is not known yet. "+
+				"If it turns out to be \"admin\", Keel refuses to make the new key and the current one is already revoked. "+
+				"Write the scope as a fixed value to have it checked now.", keyID))
+	case stateIsAdmin && config.Scope.ValueString() == "approval":
+		diags.AddAttributeWarning(path.Root("scope"), "Replacing this admin API key would revoke it and then fail",
+			fmt.Sprintf("Applying this plan revokes admin API key %s. Making the approval-scope key then fails, because it needs "+
+				"a second approver and Terraform cannot wait for that. Terraform cannot make the admin key again either. "+
+				"To keep the key, undo the change to this resource.", keyID))
+	case stateIsAdmin:
+		diags.AddAttributeWarning(path.Root("scope"), "This plan revokes an admin API key",
+			fmt.Sprintf("Applying this plan revokes admin API key %s and makes a key with scope %q. "+
+				"Terraform cannot make the admin key again. Before you apply, check that nothing still uses it, "+
+				"including this provider's api_key.", keyID, config.Scope.ValueString()))
+	}
+	return diags
+}
+
+func apiKeyConfigMatchesState(config, state apiKeyResourceModel) bool {
 	if !config.Name.Equal(state.Name) || !config.Description.Equal(state.Description) {
 		return false
 	}
-	// scope defaults to "admin": compare the planned value.
-	if !plan.Scope.Equal(state.Scope) {
+	// Optional and computed: unset means "whatever the key has".
+	if !config.Scope.IsNull() && !config.Scope.Equal(state.Scope) {
 		return false
 	}
-	// Optional and computed: unset means "whatever the key has".
 	if !config.AgentPrincipalID.IsNull() && !config.AgentPrincipalID.Equal(state.AgentPrincipalID) {
 		return false
 	}

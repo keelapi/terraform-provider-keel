@@ -85,12 +85,13 @@ Create API keys in the project of the provider's API key, which must have admin 
 resource "keel_api_key" "backend" {
   name        = "backend-service"
   description = "Key for the backend service"
-  scope       = "client" # admin, client, or approval
+  scope       = "client" # set this for every new key
   expires_at  = "2027-01-01T00:00:00Z"
 }
 ```
 
-- `scope` defaults to `admin`, matching `POST /v1/api-keys`.
+- Set `scope` for every new key, usually `client`. Terraform cannot make a new admin key: only a signed-in person can, in the [Keel dashboard](https://dashboard.keelapi.com). A new key with `scope = "admin"`, or without a `scope`, stops at plan time.
+- Admin keys already in your state keep working. You can refresh, import and destroy them, with `scope = "admin"` or without a `scope`. You cannot replace one with another admin key. See [Admin keys](docs/resources/api_key.md#admin-keys) and [Upgrading](docs/resources/api_key.md#upgrading-from-131-or-older).
 - `project_id` is read-only: it is always the project of the provider's API key.
 - `expires_at` is an RFC 3339 timestamp with a UTC offset. Keel may return the same instant spelled differently (for example `Z` for `+00:00`); that is not a change.
 - `agent_principal_id` binds the key to an agent principal. It cannot be combined with `scope = "approval"`.

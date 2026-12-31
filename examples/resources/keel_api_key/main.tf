@@ -1,3 +1,5 @@
+# Set scope for every new key. Terraform cannot make admin keys: make those in
+# the Keel dashboard.
 resource "keel_api_key" "backend" {
   name        = "backend-service"
   description = "Key for the backend service"
