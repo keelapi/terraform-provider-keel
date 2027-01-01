@@ -51,7 +51,8 @@ const (
 // fakeKeel emulates the Keel API routes the provider calls, with the
 // response shapes and authentication rules of the real API:
 //
-//   - /v1/api-keys routes accept only the admin API key;
+//   - /v1/api-keys routes accept only the admin API key, and never make
+//     another admin key;
 //   - /v1/organizations/{org_id}/members routes accept only a user token, so
 //     an API key gets the same 401; roles are stored lowercase;
 //   - /v1/permits accepts only the admin API key and lists no permits;
@@ -67,6 +68,7 @@ type fakeKeel struct {
 	nextID           int
 	apiKeys          []map[string]any
 	pendingApprovals int
+	refusedAdminKeys int
 	members          []map[string]any
 
 	invites         bool
@@ -263,6 +265,15 @@ func (f *fakeKeel) serveAPIKeys(w http.ResponseWriter, r *http.Request) {
 		scope := "admin"
 		if req.Scope != nil {
 			scope = *req.Scope
+		}
+		if scope == "admin" {
+			f.refusedAdminKeys++
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{
+				"code":    "api_key.sign_in_required",
+				"message": "An API key cannot make an admin key. Sign in to the dashboard to make one, or send \"scope\": \"client\" for an app key. A request without a scope asks for an admin key.",
+				"field":   "scope",
+			}})
+			return
 		}
 		var expiresAt any
 		if req.ExpiresAt != nil {

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Terraform can no longer make admin keys.** The Keel API is changing so that
+  only a signed-in person can make an admin key, in the dashboard. A new
+  `keel_api_key` with `scope = "admin"`, or without a `scope`, now stops at plan
+  time and says what to do. Set `scope = "client"` for a key your application
+  uses.
+- **`keel_api_key.scope` has no default.** It was `admin`. For a key that already
+  exists, leaving `scope` out keeps the scope the key has. This also means that
+  removing `scope = "client"` from an existing key no longer replaces it with an
+  admin key.
+- **Existing admin keys are kept.** The upgrade does not replace or revoke them,
+  with `scope = "admin"` or without a `scope`. They can still be refreshed,
+  imported and destroyed.
+- A change that would replace a key with an admin key stops at plan time, before
+  the current key is revoked. The plan warns when it replaces an admin key with
+  another kind of key, because Terraform cannot make the admin key again.
+
+### Upgrading
+
+- Set `scope = "client"` on keys that do not exist yet. Change nothing for admin
+  keys that Terraform already manages. State files need no change.
+- Upgrade before you change an admin key. Version 1.3.1 and older do not check
+  this: they revoke the key first, and then Keel refuses to make the new one.
+- See [Upgrading](docs/resources/api_key.md#upgrading-from-131-or-older) for the
+  steps.
+
 ## 1.3.1 (2026-12-27)
 
 ### Fixed

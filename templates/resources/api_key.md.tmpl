@@ -16,6 +16,38 @@ Keys with `scope = "approval"` exist only after dual-control approval: Keel refu
 
 {{tffile "examples/resources/keel_api_key/main.tf"}}
 
+## Admin keys
+
+Only a signed-in person can make an admin key, in the [Keel dashboard](https://dashboard.keelapi.com). Terraform cannot, because it signs in with an API key. So set `scope` for every new key, usually to `"client"`. A new key with `scope = "admin"`, or without a `scope`, stops at plan time.
+
+An admin key that already exists can stay in Terraform, with `scope = "admin"` or without a `scope`. Terraform can refresh, import and destroy it.
+
+Any change to a key replaces it: Terraform revokes the old key and makes a new one. For an admin key this means:
+
+- **Changing the name, description, expiry or agent** stops at plan time, and the key is not revoked. Undo the change to keep the key.
+- **Changing `scope` to `"client"`** works, and the plan warns that it revokes the admin key. Terraform cannot make that key again.
+- **Changing `scope` to `"approval"`** shows a warning: applying it revokes the admin key and then fails.
+- **A `scope` that is not known until apply** shows a warning, because the old key is revoked before the new scope is checked. Write the scope as a fixed value.
+
+If an admin key is revoked outside Terraform, the next plan tries to make it again and stops. Remove the resource, or set `scope = "client"`.
+
+`terraform destroy` makes a normal plan first, so a change that stops the plan also stops the destroy. Undo the change, or run `terraform destroy -refresh=false`.
+
+To use a new admin key in Terraform, make it in the dashboard and pass it in as a sensitive variable. You can also import it, but then `terraform destroy` revokes it.
+
+## Upgrading from 1.3.1 or older
+
+Up to 1.3.1, a key without a `scope` was an admin key. There is no default now.
+
+1. Find each `keel_api_key` that has no `scope` or has `scope = "admin"`.
+2. If the key already exists and is an admin key, change nothing. The plan stays empty and the key is not revoked.
+3. If the key does not exist yet, set `scope = "client"`, or remove the resource and make an admin key in the dashboard.
+4. If an existing key should no longer be an admin key, set `scope = "client"`. Terraform revokes it and makes a client key, so give the new key to everything that used the old one.
+
+Your state file needs no change. Configurations that make a new admin key on every run, for example for each environment, no longer work: use client keys, or make the admin keys in the dashboard.
+
+Older provider versions do not check this at plan time. With them, replacing an admin key revokes it first, and then Keel refuses the new one with `api_key.sign_in_required`. Upgrade before you change an admin key.
+
 ## Import
 
 Import with the key ID. Imported keys have no `raw_key`.
